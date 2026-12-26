@@ -21,10 +21,12 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Actor;
+import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.GameObject;
 import net.runelite.api.GameState;
@@ -35,6 +37,7 @@ import net.runelite.api.Player;
 import net.runelite.api.Point;
 import net.runelite.api.Skill;
 import net.runelite.api.coords.WorldPoint;
+import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.ItemContainerChanged;
 import net.runelite.api.events.MenuOptionClicked;
@@ -54,6 +57,7 @@ import net.runelite.client.ui.overlay.OverlayLayer;
 import net.runelite.client.ui.overlay.OverlayPosition;
 import net.runelite.client.ui.overlay.OverlayUtil;
 import net.runelite.client.util.ColorUtil;
+import net.runelite.client.util.Text;
 
 @Slf4j
 @Singleton
@@ -82,6 +86,11 @@ public class CargoHoldTracker
 		"Woooo wooooo woooo.",
 		"Woooo wooo wooooo woooo."
 	);
+
+	// "The cargo hold is full. It has a max capacity of 160."
+	// "Your crewmate on the salvaging hook cannot salvage as the cargo hold is full."
+	private static final Pattern MSG_CARGO_HOLD_FULL =
+		Pattern.compile("^(?:The|Your crewmate .+ as the) cargo hold is full\\.");
 
 	private static final Set<Integer> CARGO_INVENTORY_IDS = ImmutableSet.of(
 		InventoryID.SAILING_BOAT_1_CARGOHOLD,
@@ -229,8 +238,7 @@ public class CargoHoldTracker
 
 		if (MSG_CREWMATE_SALVAGE_FULL.equals(e.getOverheadText()))
 		{
-			set(UNKNOWN_ITEM, maxCapacity() - usedCapacity());
-			writeToConfig();
+			fillCargoHold();
 			return;
 		}
 
@@ -238,6 +246,22 @@ public class CargoHoldTracker
 		{
 			pendingJenkinsAction = true;
 		}
+	}
+
+	@Subscribe
+	public void onChatMessage(ChatMessage e)
+	{
+		if ((e.getType() == ChatMessageType.SPAM || e.getType() == ChatMessageType.GAMEMESSAGE) &&
+			SailingUtil.isSailing(client) &&
+			isCargoHoldFullMessage(e.getMessage()))
+		{
+			fillCargoHold();
+		}
+	}
+
+	static boolean isCargoHoldFullMessage(String message)
+	{
+		return MSG_CARGO_HOLD_FULL.matcher(Text.removeTags(message)).find();
 	}
 
 	@Subscribe
@@ -489,6 +513,17 @@ public class CargoHoldTracker
 		return client.getVarbitValue(VarbitID.SAILING_LAST_PERSONAL_BOAT_BOARDED) - 1;
 	}
 
+	private void fillCargoHold()
+	{
+		int missing = maxCapacity() - usedCapacity();
+		if (missing > 0)
+		{
+			// on top of unknown items from an earlier message, which are still in there
+			cargoHold().add(UNKNOWN_ITEM, missing);
+			writeToConfig();
+		}
+	}
+
 	private int usedCapacity()
 	{
 		return Math.min(maxCapacity(), Math.max(0, cargoHold().size()));
@@ -537,18 +572,6 @@ public class CargoHoldTracker
 		else
 		{
 			cargoHold().add(item, count);
-		}
-	}
-
-	private void set(int item, int count)
-	{
-		if (isStackable(item))
-		{
-			cargoHold().setCount(item, 1);
-		}
-		else
-		{
-			cargoHold().setCount(item, count);
 		}
 	}
 
