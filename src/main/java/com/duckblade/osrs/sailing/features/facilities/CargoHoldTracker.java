@@ -35,6 +35,7 @@ import net.runelite.api.Player;
 import net.runelite.api.Point;
 import net.runelite.api.Skill;
 import net.runelite.api.coords.WorldPoint;
+import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.ItemContainerChanged;
 import net.runelite.api.events.MenuOptionClicked;
@@ -94,6 +95,7 @@ public class CargoHoldTracker
 	private static final char CONFIG_DELIMITER_PAIRS = ';';
 	private static final char CONFIG_DELIMITER_KV = ':';
 	private static final Splitter.MapSplitter CONFIG_SPLITTER = Splitter.on(CONFIG_DELIMITER_PAIRS)
+		.omitEmptyStrings()
 		.withKeyValueSeparator(CONFIG_DELIMITER_KV);
 	private static final Joiner.MapJoiner CONFIG_JOINER = Joiner.on(CONFIG_DELIMITER_PAIRS)
 		.withKeyValueSeparator(CONFIG_DELIMITER_KV);
@@ -105,6 +107,9 @@ public class CargoHoldTracker
 	private static final int DEPOSIT_ALL_APPROACH_MAX_DELAY = 7;
 
 	private static final String MENU_OPTION_DEPOSIT_ALL = "Deposit-all";
+	private static final String MENU_OPTION_BANK_CARGO = "Bank-cargo";
+	private static final String MENU_OPTION_TALK_TO = "Talk-to";
+	private static final String MENU_OPTION_COLLECT_FROM = "Collect From";
 
 	private final Client client;
 	private final ConfigManager configManager;
@@ -128,6 +133,9 @@ public class CargoHoldTracker
 	private boolean pendingDeposit;
 	private boolean sawItemContainerUpdate;
 	private boolean sawInventoryContainerUpdate;
+
+	private final CrewBankCargoDialogue crewBankCargoDialogue = new CrewBankCargoDialogue();
+	private boolean crewBankOtherBoat;
 
 	private int lastXp;
 	private boolean pendingJenkinsAction;
@@ -170,6 +178,8 @@ public class CargoHoldTracker
 	{
 		cargoHoldItems.clear();
 		resetInventoryDeltaState();
+		crewBankCargoDialogue.reset();
+		crewBankOtherBoat = false;
 		pendingJenkinsAction = false;
 	}
 
@@ -237,6 +247,17 @@ public class CargoHoldTracker
 		if (JENKINS_MESSAGES.contains(e.getOverheadText()))
 		{
 			pendingJenkinsAction = true;
+		}
+	}
+
+	@Subscribe
+	public void onChatMessage(ChatMessage e)
+	{
+		if (crewBankCargoDialogue.isEmptied(e.getType(), e.getMessage(), client.getTickCount()) && !crewBankOtherBoat)
+		{
+			log.debug("crew banked cargo: {}", e.getMessage());
+			cargoHold().clear();
+			writeToConfig();
 		}
 	}
 
@@ -378,6 +399,17 @@ public class CargoHoldTracker
 	public void onMenuOptionClicked(MenuOptionClicked e)
 	{
 		String option = e.getMenuOption();
+		if (MENU_OPTION_BANK_CARGO.equals(option) || MENU_OPTION_TALK_TO.equals(option))
+		{
+			crewBankOtherBoat = false; // unloads the last boarded boat
+			return;
+		}
+		if (MENU_OPTION_COLLECT_FROM.equals(option))
+		{
+			crewBankOtherBoat = true; // todo work out which boat was chosen
+			return;
+		}
+
 		if (MENU_OPTION_DEPOSIT_ALL.equals(option) && CargoHoldTier.fromGameObjectId(e.getId()) != null)
 		{
 			// deposits straight from the game object without opening the interface, possibly after walking over
